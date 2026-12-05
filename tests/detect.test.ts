@@ -43,6 +43,11 @@ describe("parseGitHubRemote", () => {
     expect(parseGitHubRemote("https://github.com/acme")).toBeUndefined();
     expect(parseGitHubRemote("https://bitbucket.org/acme/widget.git")).toBeUndefined();
   });
+
+  // Known gap: no host boundary, so lookalike hosts still parse. Flip to `it` once fixed.
+  it.fails("rejects lookalike hosts that merely end in github.com", () => {
+    expect(parseGitHubRemote("https://notgithub.com/acme/widget.git")).toBeUndefined();
+  });
 });
 
 describe("unscopedName", () => {

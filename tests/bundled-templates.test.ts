@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { readTemplate, render, TARGETS, TEMPLATES_DIR } from "../src/templates.js";
@@ -38,8 +38,9 @@ describe("bundled templates", () => {
   describe.each(templates)("%s", (file) => {
     const source = readTemplate(file);
 
-    it("is read with LF line endings", () => {
-      expect(source).not.toContain("\r");
+    it("is committed with LF line endings", () => {
+      // readTemplate() normalizes CRLF, so check the bytes on disk (.gitattributes forces eol=lf).
+      expect(readFileSync(path.join(TEMPLATES_DIR, file), "utf8")).not.toContain("\r");
     });
 
     it("only uses block names that are real targets", () => {
