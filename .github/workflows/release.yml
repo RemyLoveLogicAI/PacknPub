@@ -148,7 +148,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: RemyLoveLogicAI/homebrew-tap
+          repository: LoveLogicAILLC/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - name: Open PR bumping Homebrew formula to verified npm tarball
