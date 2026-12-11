@@ -9,7 +9,7 @@ Evidence-backed release standard for Node packages: npm, GitHub Releases, GitHub
 npx packnpub init --yes
 ```
 
-Or with Homebrew: `brew install RemyLoveLogicAI/tap/packnpub`
+Or with Homebrew: `brew install LoveLogicAILLC/tap/packnpub`
 
 ## What `init` adds
 
