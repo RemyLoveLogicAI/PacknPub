@@ -32,7 +32,11 @@ export function readPackageJson(root: string): PackageJson | undefined {
 }
 
 export function parseGitHubRemote(url: string): { owner: string; repo: string } | undefined {
-  const match = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url.trim());
+  // github.com must be the host: optional scheme, optional user@, then the host itself.
+  // Rejects look-alikes such as notgithub.com and paths like evil.com/github.com/...
+  const match = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/\s]+@)?github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(
+    url.trim(),
+  );
   return match ? { owner: match[1], repo: match[2] } : undefined;
 }
 
