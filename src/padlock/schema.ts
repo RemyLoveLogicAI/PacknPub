@@ -83,6 +83,7 @@ export function unsupportedKeywords(schema: unknown, found = new Set<string>()):
     if (!SUPPORTED_KEYWORDS.has(k)) found.add(k);
     if (k === "properties" && isObject(v)) for (const sub of Object.values(v)) unsupportedKeywords(sub, found);
     if ((k === "items" || k === "additionalProperties") && isObject(v)) unsupportedKeywords(v, found);
+    if (k === "items" && Array.isArray(v)) found.add("items (tuple form)");
     if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) for (const sub of v) unsupportedKeywords(sub, found);
   }
   return [...found].sort();
@@ -158,6 +159,30 @@ export function validate(value: unknown, schema: unknown, at = "$"): string[] {
 }
 
 export class CannotGenerate extends Error {}
+
+/** Deepest nesting of arrays/objects in a value, measured without recursion. */
+export function nestingDepth(value: unknown): number {
+  let max = 0;
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop()!;
+    if (typeof v !== "object" || v === null) continue;
+    if (d + 1 > max) max = d + 1;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, d + 1]);
+  }
+  return max;
+}
+
+/** Schemas nested deeper than this are not checked, so a hostile schema can't exhaust the stack. */
+export const MAX_SCHEMA_DEPTH = 64;
+
+/** sampleValid, then a self-check: never hand back an input the schema itself would reject. */
+export function sampleValidChecked(schema: unknown): unknown {
+  const v = sampleValid(schema);
+  const errors = validate(v, schema);
+  if (errors.length > 0) throw new CannotGenerate(`built input does not satisfy the whole schema (${errors[0]})`);
+  return v;
+}
 
 /**
  * Builds one value that should satisfy the schema, preferring the schema's own

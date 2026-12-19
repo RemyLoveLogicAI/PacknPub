@@ -15,7 +15,17 @@ import {
   type PadlockReport,
   type Target,
 } from "../src/padlock/inspect.js";
-import { CannotGenerate, sampleInvalid, sampleValid, validate } from "../src/padlock/schema.js";
+import {
+  CannotGenerate,
+  MAX_SCHEMA_DEPTH,
+  nestingDepth,
+  sampleInvalid,
+  sampleValid,
+  sampleValidChecked,
+  unsupportedKeywords,
+  validate,
+} from "../src/padlock/schema.js";
+import { scrubSecrets, surfaceChecks, targetSecrets } from "../src/padlock/inspect.js";
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-mcp-server.mjs");
 const stdio = (...extra: string[]): Target => ({ transport: "stdio", command: process.execPath, args: [FIXTURE, ...extra] });
@@ -67,6 +77,38 @@ describe("padlock schema subset", () => {
   });
 });
 
+describe("padlock schema edge cases", () => {
+  it("never hands back an input the schema rejects (allOf, bad defaults)", () => {
+    const allOf = { type: "object", allOf: [{ required: ["path"], properties: { path: { type: "string" } } }] };
+    expect(() => sampleValidChecked(allOf)).toThrow(CannotGenerate);
+    expect(() => sampleValidChecked({ type: "string", minLength: 5, default: "ab" })).toThrow(CannotGenerate);
+    expect(sampleValidChecked({ type: "object", properties: { n: { type: "integer" } }, required: ["n"] })).toEqual({ n: 1 });
+  });
+
+  it("reports tuple-form items as unchecked", () => {
+    expect(unsupportedKeywords({ type: "array", items: [{ type: "string" }] })).toContain("items (tuple form)");
+  });
+
+  it("measures nesting without recursion and fails over-deep schemas instead of crashing", () => {
+    let deep: Record<string, unknown> = { type: "object" };
+    for (let i = 0; i < 20_000; i++) deep = { type: "object", properties: { a: deep } };
+    expect(nestingDepth(deep)).toBeGreaterThan(MAX_SCHEMA_DEPTH);
+    const snap = makeSnapshot([{ name: "deep", inputSchema: deep }], "t");
+    const checks = surfaceChecks(snap.tools);
+    expect(checks).toEqual([expect.objectContaining({ tool: "deep", status: "fail", detail: expect.stringMatching(/nested more than/) })]);
+  });
+
+  it("scrubs secrets the server echoes back", () => {
+    const target: Target = { transport: "http", url: "https://u:pw12345@host/mcp?key=sekret99", headers: { authorization: "Bearer tok-abc123" } };
+    const secrets = targetSecrets(target);
+    expect(scrubSecrets("bad param key=sekret99 with Bearer tok-abc123 from pw12345", secrets)).toBe(
+      "bad param key=[redacted] with [redacted] from [redacted]",
+    );
+    const st = targetSecrets({ transport: "stdio", command: "node", args: ["s.js", "--api-key", "abcd1234", "TOKEN=zz9988"] });
+    expect(st.sort()).toEqual(["abcd1234", "zz9988"]);
+  });
+});
+
 describe("padlock inspect over stdio", () => {
   it("gives a well-behaved server a green padlock and never calls write tools", async () => {
     const log = path.join(dir, "calls.log");
@@ -90,6 +132,18 @@ describe("padlock inspect over stdio", () => {
     expect(calls).toContain("echo");
     expect(report.scope).toMatch(/not a security review/);
     expect(verifyReportHash(report)).toBe(true);
+  });
+
+  it("calls write tools only with allowWrite", async () => {
+    const log = path.join(dir, "calls.log");
+    await inspect({ target: stdio("--log", log), probe: true, allowWrite: true });
+    expect(readFileSync(log, "utf8").split("\n")).toContain("wipe");
+  });
+
+  it("does not give an empty tools/list a green padlock", async () => {
+    const { report } = await inspect({ target: stdio("--variant", "empty") });
+    expect(report.padlock).toBe("amber");
+    expect(report.checks[0].detail).toMatch(/no usable tools/);
   });
 
   it("checks only the declared surface without --probe", async () => {
@@ -205,6 +259,17 @@ describe("packnpub padlock CLI", () => {
 
     const drift = await run(["padlock", "inspect", "--json", "--snapshot", "padlock.snapshot.json", "--", process.execPath, FIXTURE, "--variant", "drift"], dir);
     expect(drift).toBe(2);
+  });
+
+  it("exits 1 on a red padlock", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(await run(["padlock", "inspect", "--probe", "--", process.execPath, FIXTURE, "--variant", "broken"], dir)).toBe(1);
+  });
+
+  it("rejects --header for a stdio server", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await run(["padlock", "inspect", "--header", "Authorization: x", "--", process.execPath, FIXTURE], dir)).toBe(2);
+    expect(err.mock.calls.flat().join("\n")).toMatch(/only applies to --url/);
   });
 
   it("rejects a missing or doubled target", async () => {

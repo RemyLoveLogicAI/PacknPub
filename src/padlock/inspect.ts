@@ -10,7 +10,16 @@ import {
   type ServerInfo,
   type Transport,
 } from "./client.js";
-import { CannotGenerate, canonicalJson, sampleInvalid, sampleValid, unsupportedKeywords, validate } from "./schema.js";
+import {
+  CannotGenerate,
+  canonicalJson,
+  MAX_SCHEMA_DEPTH,
+  nestingDepth,
+  sampleInvalid,
+  sampleValidChecked,
+  unsupportedKeywords,
+  validate,
+} from "./schema.js";
 
 export const REPORT_FORMAT = "packnpub-padlock-report/1";
 export const SNAPSHOT_FORMAT = "packnpub-padlock-snapshot/1";
@@ -82,10 +91,15 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+export const TOO_DEEP = { $padlock: "schema-too-deep" } as const;
+
 export function makeSnapshot(rawTools: unknown[], takenAt: string): Snapshot {
   const tools: ToolSnapshot[] = rawTools
     .filter(isObject)
-    .map((t) => {
+    .map((raw) => {
+      // Replace any field nested deeper than MAX_SCHEMA_DEPTH with a marker before anything recurses into it.
+      const t: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(raw)) t[k] = nestingDepth(v) > MAX_SCHEMA_DEPTH ? TOO_DEEP : v;
       const s: ToolSnapshot = { name: String(t.name ?? "") };
       if (typeof t.title === "string") s.title = t.title;
       if (typeof t.description === "string") s.description = t.description;
@@ -135,6 +149,11 @@ export function surfaceChecks(tools: ToolSnapshot[]): PadlockCheck[] {
     if (seen.has(name)) checks.push({ kind: "surface", tool: name, status: "fail", detail: "tool name is listed more than once" });
     seen.add(name);
 
+    const tooDeep = (["inputSchema", "outputSchema", "annotations"] as const).filter((f) => canonicalJson(t[f]) === canonicalJson(TOO_DEEP));
+    if (tooDeep.length > 0) {
+      checks.push({ kind: "surface", tool: name, status: "fail", detail: `${tooDeep.join(", ")} nested more than ${MAX_SCHEMA_DEPTH} levels deep; not checked` });
+      continue;
+    }
     const input = t.inputSchema;
     if (!isObject(input) || input.type !== "object") {
       checks.push({ kind: "surface", tool: name, status: "fail", detail: 'inputSchema is missing or is not {"type":"object"}' });
@@ -201,11 +220,13 @@ async function probeTool(t: Transport, tool: ToolSnapshot, opts: InspectOptions,
   if (!isReadOnly(tool) && !opts.allowWrite) {
     return [{ kind: "probe-valid", tool: name, status: "skip", detail: "not called: tool is not marked readOnlyHint (use --allow-write only against a sandbox you own)" }];
   }
-  if (!isObject(tool.inputSchema)) return [{ kind: "probe-valid", tool: name, status: "skip", detail: "not called: no usable inputSchema" }];
+  if (!isObject(tool.inputSchema) || canonicalJson(tool.inputSchema) === canonicalJson(TOO_DEEP)) {
+    return [{ kind: "probe-valid", tool: name, status: "skip", detail: "not called: no usable inputSchema" }];
+  }
 
   let valid: unknown;
   try {
-    valid = sampleValid(tool.inputSchema);
+    valid = sampleValidChecked(tool.inputSchema);
   } catch (err) {
     if (!(err instanceof CannotGenerate)) throw err;
     return [{ kind: "probe-valid", tool: name, status: "skip", detail: `not called: could not build a schema-valid input (${err.message})` }];
@@ -283,6 +304,40 @@ export function describeTarget(target: Target): Record<string, unknown> {
   return { transport: "stdio", command: path.basename(target.command), args };
 }
 
+/** Secret values from the target (URL credentials and query values, header values, redacted args). */
+export function targetSecrets(target: Target): string[] {
+  const out: string[] = [];
+  if (target.transport === "http") {
+    try {
+      const u = new URL(target.url);
+      if (u.username) out.push(decodeURIComponent(u.username));
+      if (u.password) out.push(decodeURIComponent(u.password));
+      for (const v of u.searchParams.values()) out.push(v);
+    } catch {
+      /* invalid URL: nothing to collect */
+    }
+    out.push(...Object.values(target.headers ?? {}));
+    for (const v of Object.values(target.headers ?? {})) {
+      const parts = v.split(/\s+/);
+      if (parts.length > 1) out.push(parts.slice(1).join(" "));
+    }
+  } else {
+    const shown = describeTarget(target).args as string[];
+    target.args.forEach((a, i) => {
+      if (shown[i] === a) return;
+      out.push(a.includes("=") ? a.slice(a.indexOf("=") + 1) : a);
+    });
+  }
+  return [...new Set(out.filter((s) => s.length >= 4))].sort((a, b) => b.length - a.length);
+}
+
+/** Removes the target's secret values from text the server sent back (error messages echo requests). */
+export function scrubSecrets(text: string, secrets: string[]): string {
+  let out = text;
+  for (const s of secrets) out = out.split(s).join("[redacted]");
+  return out;
+}
+
 export function hashReport(report: Omit<PadlockReport, "reportSha256"> | PadlockReport): string {
   const { reportSha256: _ignored, ...rest } = report as PadlockReport;
   return sha(canonicalJson(rest));
@@ -317,6 +372,9 @@ export async function inspect(opts: InspectOptions): Promise<{ report: PadlockRe
     server = await handshake(transport, timeoutMs, opts.clientVersion ?? "0.0.0");
     const tools = await listTools(transport, timeoutMs);
     snapshot = makeSnapshot(tools, now().toISOString());
+    const dropped = tools.length - snapshot.tools.length;
+    if (dropped > 0) checks.push({ kind: "surface", status: "fail", detail: `tools/list returned ${dropped} entr${dropped === 1 ? "y" : "ies"} that are not tool objects` });
+    if (snapshot.tools.length === 0) checks.push({ kind: "surface", status: "warn", detail: "tools/list returned no usable tools; nothing was checked" });
     checks.push(...surfaceChecks(snapshot.tools));
     if (opts.previous) {
       if (opts.previous.format !== SNAPSHOT_FORMAT) throw new Error(`previous snapshot is not ${SNAPSHOT_FORMAT}`);
@@ -348,6 +406,8 @@ export async function inspect(opts: InspectOptions): Promise<{ report: PadlockRe
     await transport.close();
   }
 
+  const secrets = targetSecrets(opts.target);
+  for (const c of checks) c.detail = scrubSecrets(c.detail, secrets);
   const summary: Record<CheckStatus, number> = { pass: 0, fail: 0, warn: 0, skip: 0 };
   for (const c of checks) summary[c.status]++;
   const body: Omit<PadlockReport, "reportSha256"> = {

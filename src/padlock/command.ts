@@ -131,6 +131,10 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
     }
     target = { transport: "http", url: values.url, headers };
   } else {
+    if (values.header?.length) {
+      console.error("--header only applies to --url targets; a stdio server takes its settings from its own command line or environment");
+      return 2;
+    }
     target = { transport: "stdio", command: serverCommand[0], args: serverCommand.slice(1), cwd };
   }
 

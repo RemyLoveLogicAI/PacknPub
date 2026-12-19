@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Offline MCP server used by the padlock tests. Speaks stdio (default) or Streamable HTTP (--http).
-// --variant good | broken | drift | crash   --log <file> records every tools/call name.
+// --variant good | broken | drift | crash | empty   --log <file> records every tools/call name.
 import { appendFileSync } from "node:fs";
 import http from "node:http";
 
@@ -83,6 +83,7 @@ function handle(msg) {
       });
     case "tools/list": {
       const start = Number(msg.params?.cursor ?? 0);
+      if (variant === "empty") return reply({ result: {} });
       const page = tools.slice(start, start + 2);
       const next = start + 2 < tools.length ? String(start + 2) : undefined;
       return reply({ result: { tools: page, ...(next ? { nextCursor: next } : {}) } });
