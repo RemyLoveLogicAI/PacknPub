@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `packnpub padlock` signed receipts (preview): `keygen` makes an Ed25519 key pair; `inspect --sign <key> --receipts <log>` appends a signed, hash-chained receipt (report, snapshot, run options) to a JSON Lines log; `verify` checks a receipt log's signatures and chain and, with `--trusted-key`, who signed; `replay` re-runs a receipt against a target you give again and reports surface and outcome changes. No new runtime dependencies.
 - New `packnpub padlock inspect` (preview): connects to an MCP server over stdio or Streamable HTTP, snapshots `tools/list`, diffs it against a saved snapshot, and with `--probe` calls read-only tools with schema-valid and schema-forbidden inputs to check errors and output shape. Writes a dated JSON report with a SHA-256 (`packnpub padlock verify`). No new runtime dependencies.
 - `packnpub init` finishes with a live doctor scorecard and points at `verify` when the package is healthy.
 - After a healthy scaffold, next-step copy tells you to build `dist` when needed and commit (or use `--skip-git`) before `verify`.
