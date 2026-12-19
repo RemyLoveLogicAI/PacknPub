@@ -289,9 +289,30 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     const io = quiet();
     const log = path.join(dir, "calls.log");
     expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
-    expect(await run(["padlock", "inspect", "--probe", "--allow-write", "--sign", "key.pem", "--receipts", "receipts.jsonl", "--", process.execPath, FIXTURE], dir)).not.toBe(1);
+    expect(await run(["padlock", "inspect", "--probe", "--allow-write", "--sign", "key.pem", "--receipts", "receipts.jsonl", "--", process.execPath, FIXTURE], dir)).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(dir, "receipts.jsonl"), "utf8")).run.allowWrite).toBe(true);
     expect(await run(["padlock", "replay", "receipts.jsonl", "--", process.execPath, FIXTURE, "--log", log], dir)).toBe(1);
     expect(io.err()).toMatch(/pass --allow-write again/);
     expect(existsSync(log)).toBe(false);
+
+    const log2 = path.join(dir, "calls2.log");
+    expect(await run(["padlock", "replay", "receipts.jsonl", "--allow-write", "--", process.execPath, FIXTURE, "--log", log2], dir)).toBe(0);
+    expect(io.out()).toMatch(/replay: SAME/);
+    expect(readFileSync(log2, "utf8")).toMatch(/^wipe$/m);
+  });
+
+  it("normalises a pretty-printed log or one with no final newline instead of corrupting it", async () => {
+    quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    expect(await inspectSigned()).toBe(0);
+    const file = path.join(dir, "receipts.jsonl");
+    writeFileSync(file, JSON.stringify(JSON.parse(readFileSync(file, "utf8")), null, 2));
+    expect(await inspectSigned()).toBe(0);
+    writeFileSync(file, readFileSync(file, "utf8").trimEnd());
+    expect(await inspectSigned()).toBe(0);
+    const lines = readFileSync(file, "utf8").split("\n");
+    expect(lines.at(-1)).toBe("");
+    expect(lines.slice(0, -1).map((l) => JSON.parse(l).seq)).toEqual([1, 2, 3]);
+    expect(await run(["padlock", "verify", "receipts.jsonl", "--trusted-key", "key.pub.pem"], dir)).toBe(0);
   });
 });
