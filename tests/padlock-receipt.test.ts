@@ -96,6 +96,16 @@ describe("padlock receipts", () => {
     expect(verifyReceipt(s).problems.join()).toMatch(/snapshot's tools do not match/);
   });
 
+  it("rejects a validly signed receipt whose report is not a padlock report", () => {
+    const key = testKey();
+    const odd = clone(base.report) as unknown as Record<string, unknown>;
+    odd.padlock = 7;
+    odd.checks = "none";
+    odd.reportSha256 = hashReport(odd as unknown as PadlockReport);
+    const r = createReceipt({ report: odd as unknown as PadlockReport, snapshot: base.snapshot, run: RUN, privateKey: key.privateKey });
+    expect(verifyReceipt(r).problems.join()).toMatch(/not a padlock report/);
+  });
+
   it("only trusts the keys it is told to: a re-signed receipt verifies but names a different key", () => {
     const owner = testKey();
     const forger = testKey();
