@@ -153,6 +153,9 @@ export function verifyReceipt(receipt: unknown, trustedKeyIds?: string[]): Recei
   const r = receipt as unknown as Receipt;
   if (!Number.isInteger(r.seq) || r.seq < 1) problems.push("seq is not a positive integer");
   if (!isObject(r.report) || !verifyReportHash(r.report)) problems.push("the report inside was changed after it was written (reportSha256 mismatch)");
+  if (isObject(r.report) && (!["green", "amber", "red"].includes(r.report.padlock as string) || !Array.isArray(r.report.checks) || typeof r.report.checkedAt !== "string")) {
+    problems.push("the report inside is not a padlock report (padlock, checks or checkedAt missing)");
+  }
   if (!isObject(r.snapshot) || r.snapshot.format !== SNAPSHOT_FORMAT || !Array.isArray(r.snapshot.tools)) {
     problems.push(`snapshot is missing or not ${SNAPSHOT_FORMAT}`);
   } else {
