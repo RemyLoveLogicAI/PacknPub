@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `packnpub padlock` signed receipts (preview): `keygen` makes an Ed25519 key pair; `inspect --sign <key> --receipts <log>` appends a signed, hash-chained receipt (report, snapshot, run options) to a JSON Lines log; `verify` checks a receipt log's signatures and chain and, with `--trusted-key`, who signed; `replay` re-runs a receipt against a target you give again and reports surface and outcome changes. No new runtime dependencies.
+
 ## 2.0.1
 
 - Security: `parseGitHubRemote` now requires the host to be exactly `github.com`, so look-alike hosts are no longer read as GitHub remotes.

@@ -76,6 +76,31 @@ Header values, URL credentials and query strings, and secret-looking args are ne
 
 A green padlock means the tools matched their own declared schemas for the listed checks at the stated time. It is **not** a security review and does not mean a server is safe.
 
+### Signed receipts and replay
+
+A report's SHA-256 shows it was not changed. A signed receipt also shows **which key ran the check**, and chains each run to the one before it.
+
+```bash
+# once: make an Ed25519 key pair (keep padlock-key.pem out of git; share padlock-key.pub.pem or the key id)
+npx packnpub padlock keygen
+
+# each run appends one signed receipt to a JSON Lines log
+npx packnpub padlock inspect --probe --sign padlock-key.pem --receipts padlock.receipts.jsonl -- node ./server.js
+
+# anyone with the public key can check every receipt, the chain, and who signed
+npx packnpub padlock verify padlock.receipts.jsonl --trusted-key padlock-key.pub.pem
+
+# re-run the newest receipt (or --seq n) against the server and compare surface and outcomes
+npx packnpub padlock replay padlock.receipts.jsonl -- node ./server.js
+```
+
+Each receipt holds the full report, the `tools/list` snapshot it was made from, the run options, the hash of the receipt before it, and an Ed25519 signature. Signing uses Node's built-in crypto; there are no new dependencies.
+
+- `verify` without `--trusted-key` checks that nothing was changed and names the key that signed, but it can't say whose key that is. Pin the key to know who ran the check.
+- A chain shows no receipt was changed, removed from the middle or reordered. It can't show that the newest receipts were cut off the end, so compare the newest `seq` with what you expect.
+- `replay` never starts a command or contacts a URL taken from the receipt: you give the target again. A run that used `--allow-write` replays only with `--allow-write` given again.
+- Exit codes: `verify` 0 valid, 1 not; `replay` 0 same outcome, 2 different, 1 error.
+
 ## First release checklist
 
 1. Keep the GitHub repo **public** for open packages (npm provenance / trusted publishing expect that for free provenance).
