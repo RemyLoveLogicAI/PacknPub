@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { TransportError } from "./client.js";
@@ -403,8 +403,12 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
   let receiptLine: string | undefined;
   if (privateKey && receiptsFile) {
     const receipt = createReceipt({ report, snapshot, run, privateKey, previous: log[log.length - 1] });
+    // Rewrite the whole log as JSON Lines (via a temp file and rename) rather than appending, so a log
+    // that was pretty-printed or lacks a final newline is normalised instead of corrupted.
     mkdirSync(path.dirname(receiptsFile), { recursive: true });
-    appendFileSync(receiptsFile, `${JSON.stringify(receipt)}\n`);
+    const tmp = `${receiptsFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, [...log, receipt].map((r) => `${JSON.stringify(r)}\n`).join(""));
+    renameSync(tmp, receiptsFile);
     receiptLine = `  receipt ${receipt.seq} signed by ${receipt.signer.keyId}, appended to ${path.relative(cwd, receiptsFile) || receiptsFile}`;
   }
   console.log(values.json ? JSON.stringify(report, null, 2) : formatReport(report));
