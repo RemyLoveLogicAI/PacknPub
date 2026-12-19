@@ -37,12 +37,44 @@ packnpub diff      Preview unified diffs and drift against the current contract
 packnpub upgrade   Safely upgrade managed templates (halts on conflicts; backs up first)
 packnpub rollback  Restore the latest pre-upgrade backup snapshot
 packnpub verify    Pre-publish gate (pack, isolated install, smoke test)
+packnpub padlock   Check an MCP server's tools against their declared schemas
 ```
 
 `init` options: `--yes`, `--owner <name>`, `--targets npm,github-release,github-packages,homebrew`, `--force`, `--dry-run`, `--json`.
 Never prompts when stdin is not a TTY or `CI` is set. `homebrew` requires `npm`.
 
 Docs: [REFERENCE_STANDARD.md](docs/REFERENCE_STANDARD.md), [MIGRATION.md](docs/MIGRATION.md), [SECURITY.md](docs/SECURITY.md).
+
+## MCP Padlock (preview)
+
+`packnpub padlock inspect` connects to an MCP server, lists its tools and checks that they behave as their schemas declare. It writes a dated JSON report that says exactly what was checked, with a SHA-256 over the report.
+
+```bash
+# stdio server: surface checks only (nothing is called)
+npx packnpub padlock inspect -- node ./server.js
+
+# also call read-only tools with schema-valid and schema-forbidden inputs
+npx packnpub padlock inspect --probe --snapshot padlock.snapshot.json --out padlock.report.json -- node ./server.js
+
+# Streamable HTTP server
+npx packnpub padlock inspect --probe --url http://127.0.0.1:3000/mcp --header "Authorization: Bearer $TOKEN"
+
+npx packnpub padlock verify padlock.report.json
+```
+
+| Check | What it means |
+| --- | --- |
+| surface | `tools/list` names are unique and `inputSchema`/`outputSchema` are object schemas |
+| drift | names, descriptions, schemas or annotations changed since `--snapshot` |
+| probe-valid | (`--probe`) a schema-valid input is accepted without a crash, hang or invalid-params error |
+| output | (`--probe`) `structuredContent` matches `outputSchema`, or `content` is a well-formed content array |
+| probe-invalid | (`--probe`) inputs the schema forbids get a clean JSON-RPC error or `isError`, not a crash or a success |
+
+Padlock: green (all passed, exit 0), amber (drift or warnings, exit 2), red (a contract was broken or the server could not be inspected, exit 1).
+Only tools marked `readOnlyHint` are called; `--allow-write` calls the rest and is meant only for a sandbox you own. Only inspect servers you run or have permission to test.
+Header values, URL credentials and query strings, and secret-looking args are never written to the report.
+
+A green padlock means the tools matched their own declared schemas for the listed checks at the stated time. It is **not** a security review and does not mean a server is safe.
 
 ## First release checklist
 

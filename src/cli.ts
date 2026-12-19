@@ -5,6 +5,7 @@ import { doctor, formatChecks, nextAfterDoctor } from "./doctor.js";
 import { formatInitResult, init, UsageError } from "./init.js";
 import { planProjectFiles, rollbackProject, upgradeProject } from "./upgrade.js";
 import { verify } from "./verify.js";
+import { padlockCommand } from "./padlock/command.js";
 
 const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
 
@@ -18,6 +19,7 @@ Usage
   packnpub upgrade   Safely upgrade managed templates (halts on conflicts, backs up before writing)
   packnpub rollback  Restore the latest pre-upgrade backup snapshot
   packnpub verify    Run the pre-publish gate (pack, install in isolation, smoke test)
+  packnpub padlock   Check an MCP server's tools against their declared schemas (see packnpub padlock --help)
 
 Common options
   -y, --yes            Accept defaults, never prompt
@@ -38,15 +40,17 @@ Examples
   npx packnpub check --json
   npx packnpub diff
   npx packnpub upgrade --dry-run
-  npx packnpub verify --skip-tag`;
+  npx packnpub verify --skip-tag
+  npx packnpub padlock inspect --probe -- node ./server.js`;
 
-type Command = "init" | "check" | "doctor" | "diff" | "upgrade" | "rollback" | "verify" | "help" | "";
+type Command = "init" | "check" | "doctor" | "diff" | "upgrade" | "rollback" | "verify" | "padlock" | "help" | "";
 
 export async function run(argv: string[], cwd = process.cwd()): Promise<number> {
   const raw = argv[0]?.startsWith("-") ? "" : (argv[0] ?? "help");
   const rest = argv[0]?.startsWith("-") ? argv : argv.slice(1);
   const command = raw as Command | string;
   if (command === "verify") return verify(cwd, rest);
+  if (command === "padlock") return padlockCommand(rest, cwd, version);
 
   let values;
   try {

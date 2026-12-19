@@ -17,3 +17,26 @@ export { readState, writeState, safeResolve, sha256, validateSafeName, type Pack
 export { TARGETS, TEMPLATES_DIR, formulaClassName, readTemplate, render, type Target } from "./templates.js";
 export { planProjectFiles, upgradeProject, rollbackProject, type UpgradePlan, type UpgradeResult } from "./upgrade.js";
 export { verify } from "./verify.js";
+export { padlockCommand, PADLOCK_HELP } from "./padlock/command.js";
+export {
+  inspect,
+  makeSnapshot,
+  diffSnapshots,
+  surfaceChecks,
+  describeTarget,
+  formatReport,
+  hashReport,
+  verifyReportHash,
+  padlockFor,
+  REPORT_FORMAT,
+  SNAPSHOT_FORMAT,
+  SCOPE_STATEMENT,
+  type InspectOptions,
+  type PadlockCheck,
+  type PadlockReport,
+  type Padlock,
+  type Snapshot,
+  type Target as PadlockTarget,
+  type ToolSnapshot,
+} from "./padlock/inspect.js";
+export { validate as validateJsonSchema, sampleValid, sampleInvalid } from "./padlock/schema.js";
