@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 2.0.1
+
+- Security: `parseGitHubRemote` now requires the host to be exactly `github.com`, so look-alike hosts are no longer read as GitHub remotes.
 - New `packnpub padlock inspect` (preview): connects to an MCP server over stdio or Streamable HTTP, snapshots `tools/list`, diffs it against a saved snapshot, and with `--probe` calls read-only tools with schema-valid and schema-forbidden inputs to check errors and output shape. Writes a dated JSON report with a SHA-256 (`packnpub padlock verify`). No new runtime dependencies.
 - `packnpub init` finishes with a live doctor scorecard and points at `verify` when the package is healthy.
 - After a healthy scaffold, next-step copy tells you to build `dist` when needed and commit (or use `--skip-git`) before `verify`.
