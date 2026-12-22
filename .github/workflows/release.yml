@@ -68,11 +68,22 @@ jobs:
       - uses: actions/download-artifact@fff8c148a8fdd56aa81fcb019f0b5f6c65700c4d # v4.3.0
         with:
           name: package
-      - name: Verify artifact checksum and publish to npm via OIDC
+      - name: Verify artifact checksum and publish to npm
         env:
           TARBALL: ${{ needs.verify.outputs.tarball }}
+          # Token fallback: used when the repo secret exists, OIDC/trusted
+          # publishing otherwise. Prevents a hard E404 when the trusted
+          # publisher entry (repo, workflow filename, environment) does not
+          # match this job's claims.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          npm --version
           sha256sum -c SHA256SUMS.txt
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "auth mode: granular token"
+          else
+            echo "auth mode: OIDC trusted publishing"
+          fi
           npm publish "./$TARBALL" --provenance --access public
 
   github-packages:
