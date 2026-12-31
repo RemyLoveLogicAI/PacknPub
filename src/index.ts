@@ -39,4 +39,23 @@ export {
   type Target as PadlockTarget,
   type ToolSnapshot,
 } from "./padlock/inspect.js";
+export {
+  createReceipt,
+  verifyReceipt,
+  verifyChain,
+  hashReceipt,
+  generateSigningKey,
+  loadPrivateKey,
+  keyIdFor,
+  trustedKeyId,
+  parseReceipts,
+  compareOutcomes,
+  RECEIPT_FORMAT,
+  type Receipt,
+  type ReceiptRun,
+  type ReceiptSigner,
+  type ReceiptVerification,
+  type ChainVerification,
+  type ReplayDifference,
+} from "./padlock/receipt.js";
 export { validate as validateJsonSchema, sampleValid, sampleInvalid } from "./padlock/schema.js";
