@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { writeAtomic } from "../init.js";
 import { TransportError } from "./client.js";
 import { describeTarget, formatReport, inspect, verifyReportHash, REPORT_FORMAT, type PadlockReport, type Snapshot, type Target } from "./inspect.js";
 import {
@@ -36,6 +38,7 @@ Inspect options
   --out <file>           Write the JSON report to a file
   --sign <key.pem>       Sign this run with an Ed25519 private key (from keygen); needs --receipts
   --receipts <log>       Append the signed receipt to this JSON Lines log, chained to the one before it
+                         (holds <log>.lock while writing; remove a lock an interrupted run left behind)
   --header "Name: value" Extra HTTP header (repeatable); values never appear in the report
   --timeout <ms>         Per-request timeout (default 10000)
   --json                 Print the JSON report instead of text
@@ -54,7 +57,7 @@ Replay options
   Replay never starts a command or contacts a URL taken from the receipt: you give the target again.
 
 Exit codes: inspect 0 green, 2 amber (drift or warnings), 1 red (a contract was broken or the server
-could not be inspected). verify 0 valid, 1 not. replay 0 same outcome, 2 different, 1 error.
+could not be inspected). verify 0 valid, 1 not. replay 0 same outcome, 2 different, 1 any error.
 
 A green padlock means the tools matched their declared schemas for the listed checks at the stated
 time. It is not a security review and does not mean a server is safe. A signature shows which key
@@ -128,6 +131,65 @@ async function runInspect(opts: Parameters<typeof inspect>[0]) {
   }
 }
 
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Adds one receipt to a log. Holds <log>.lock while it re-reads the log, builds the receipt on the newest
+ * one and replaces the file, so two runs that finish together cannot drop each other's receipt. The whole
+ * log is rewritten as JSON Lines (exclusive temp file, then rename, keeping the log's mode), so a log that
+ * was pretty-printed or lacks a final newline is normalised instead of corrupted. The new chain is checked
+ * before it replaces the old one, so an append never turns a valid log into an invalid one.
+ */
+function appendReceipt(receiptsFile: string, build: (previous: Receipt | undefined) => Receipt): Receipt {
+  mkdirSync(path.dirname(receiptsFile), { recursive: true });
+  const lockFile = `${receiptsFile}.lock`;
+  // The lock holds a token, so this run only ever removes a lock it took itself.
+  const token = `${process.pid} ${randomBytes(16).toString("hex")}\n`;
+  let fd: number | undefined;
+  for (let attempt = 0; fd === undefined; attempt++) {
+    try {
+      fd = openSync(lockFile, "wx", 0o600);
+      writeFileSync(fd, token);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (attempt >= 100) {
+        throw new ReceiptError(
+          `${lockFile} exists: another padlock run is writing this log, so this run's receipt was not added. ` +
+            "If no run is active, a run was interrupted: remove the .lock file and run again.",
+        );
+      }
+      sleep(50);
+    }
+  }
+  try {
+    const log = readReceiptLog(receiptsFile);
+    const receipt = build(log[log.length - 1]);
+    const next = [...log, receipt];
+    const check = verifyChain(next);
+    if (!check.ok) {
+      throw new ReceiptError(`the new receipt would not verify, so nothing was appended:\n  ${check.problems.join("\n  ")}`);
+    }
+    writeAtomic(receiptsFile, next.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    return receipt;
+  } finally {
+    releaseLock(fd, lockFile, token);
+  }
+}
+
+/** Never throws, so a failed release can neither hide the real error nor undo a receipt already written. */
+function releaseLock(fd: number, lockFile: string, token: string) {
+  try {
+    closeSync(fd);
+  } catch {
+    // the descriptor is gone either way
+  }
+  try {
+    if (readFileSync(lockFile, "utf8") === token) unlinkSync(lockFile);
+  } catch {
+    // already removed by hand, or not ours: leave it
+  }
+}
+
 function keygen(values: { out?: string }, cwd: string): number {
   const prefix = path.resolve(cwd, values.out ?? "padlock-key");
   const privateFile = `${prefix}.pem`;
@@ -141,7 +203,18 @@ function keygen(values: { out?: string }, cwd: string): number {
   const { privatePem, publicPem, keyId } = generateSigningKey();
   mkdirSync(path.dirname(prefix), { recursive: true });
   writeFileSync(privateFile, privatePem, { mode: 0o600, flag: "wx" });
-  writeFileSync(publicFile, publicPem, { flag: "wx" });
+  try {
+    writeFileSync(publicFile, publicPem, { flag: "wx" });
+  } catch (err) {
+    // Leave no half key pair behind, or the next keygen refuses to overwrite it.
+    try {
+      unlinkSync(privateFile);
+    } catch {
+      // reported below with the original error
+    }
+    console.error(`could not write ${path.relative(cwd, publicFile) || publicFile}: ${(err as Error).message}`);
+    return 1;
+  }
   console.log(
     [
       `key id      ${keyId}`,
@@ -169,7 +242,7 @@ function verifyFile(file: string, trusted: string[], cwd: string): number {
     const report = first as PadlockReport;
     const ok = verifyReportHash(report);
     console.log(ok ? `report sha256 OK (${report.reportSha256})` : "report sha256 MISMATCH: the report was changed after it was written");
-    if (ok) console.log("note: a report's sha256 shows it was not changed; it does not show who ran the check (use signed receipts for that)");
+    if (ok) console.log("note: a report's sha256 only shows it was not changed when compared with a digest you got separately; it does not show who ran the check (use signed receipts for that)");
     return ok ? 0 : 1;
   }
   const v = verifyChain(items, trusted);
@@ -201,7 +274,7 @@ async function replay(
     trusted = readTrustedKeys(values["trusted-key"], cwd);
   } catch (err) {
     console.error(`--trusted-key: ${(err as Error).message}`);
-    return 2;
+    return 1;
   }
   let items: unknown[];
   try {
@@ -229,12 +302,12 @@ async function replay(
   const target = parseTarget(values, serverCommand, cwd);
   if (typeof target === "string") {
     console.error(`${target}\nreplay needs the target again; it never runs a command or contacts a URL taken from the receipt`);
-    return 2;
+    return 1;
   }
   const timeoutMs = parseTimeout(values.timeout, receipt.run.timeoutMs);
   if (typeof timeoutMs === "string") {
     console.error(timeoutMs);
-    return 2;
+    return 1;
   }
 
   const result = await runInspect({
@@ -312,7 +385,8 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
     }));
   } catch (err) {
     console.error((err as Error).message);
-    return 2;
+    // replay keeps 2 for "a different outcome", so its usage errors are 1
+    return own[0] === "replay" ? 1 : 2;
   }
 
   const sub = positionals[0] ?? "";
@@ -343,7 +417,8 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
     const file = positionals[1];
     if (!file) {
       console.error("usage: packnpub padlock replay <receipts.jsonl> [--seq n] -- <command> [args...]  (or --url <url>)");
-      return 2;
+      // replay keeps 2 for "a different outcome", so a usage error is 1
+      return 1;
     }
     return replay(file, values, serverCommand, cwd, clientVersion);
   }
@@ -370,11 +445,10 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
   }
   const receiptsFile = values.receipts ? path.resolve(cwd, values.receipts) : undefined;
   let privateKey;
-  let log: Receipt[] = [];
   if (values.sign && receiptsFile) {
     try {
       privateKey = loadPrivateKey(readFileSync(path.resolve(cwd, values.sign), "utf8"));
-      log = readReceiptLog(receiptsFile);
+      readReceiptLog(receiptsFile); // refuse a broken log before spending a run on it
     } catch (err) {
       const msg = err instanceof ReceiptError ? err.message : `could not read ${values.sign}: ${(err as Error).message}`;
       console.error(`padlock: ${msg}`);
@@ -398,19 +472,21 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
   if (!result) return 1;
   const { report, snapshot } = result;
 
-  if (snapshotFile && (!previous || values["update-snapshot"])) writeJson(snapshotFile, snapshot);
-  if (values.out) writeJson(path.resolve(cwd, values.out), report);
+  // Commit the receipt before the snapshot moves on, so a run that could not be recorded never becomes
+  // the baseline for the next one.
   let receiptLine: string | undefined;
   if (privateKey && receiptsFile) {
-    const receipt = createReceipt({ report, snapshot, run, privateKey, previous: log[log.length - 1] });
-    // Rewrite the whole log as JSON Lines (via a temp file and rename) rather than appending, so a log
-    // that was pretty-printed or lacks a final newline is normalised instead of corrupted.
-    mkdirSync(path.dirname(receiptsFile), { recursive: true });
-    const tmp = `${receiptsFile}.${process.pid}.tmp`;
-    writeFileSync(tmp, [...log, receipt].map((r) => `${JSON.stringify(r)}\n`).join(""));
-    renameSync(tmp, receiptsFile);
+    let receipt: Receipt;
+    try {
+      receipt = appendReceipt(receiptsFile, (prev) => createReceipt({ report, snapshot, run, privateKey, previous: prev }));
+    } catch (err) {
+      console.error(`padlock: ${(err as Error).message}`);
+      return 1;
+    }
     receiptLine = `  receipt ${receipt.seq} signed by ${receipt.signer.keyId}, appended to ${path.relative(cwd, receiptsFile) || receiptsFile}`;
   }
+  if (snapshotFile && (!previous || values["update-snapshot"])) writeJson(snapshotFile, snapshot);
+  if (values.out) writeJson(path.resolve(cwd, values.out), report);
   console.log(values.json ? JSON.stringify(report, null, 2) : formatReport(report));
   if (receiptLine && !values.json) console.log(receiptLine);
   if (report.padlock === "red") return 1;

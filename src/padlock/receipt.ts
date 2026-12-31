@@ -8,7 +8,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { SNAPSHOT_FORMAT, verifyReportHash, type PadlockCheck, type PadlockReport, type Snapshot } from "./inspect.js";
+import { REPORT_FORMAT, SNAPSHOT_FORMAT, verifyReportHash, type PadlockCheck, type PadlockReport, type Snapshot } from "./inspect.js";
 import { canonicalJson } from "./schema.js";
 
 export const RECEIPT_FORMAT = "packnpub-padlock-receipt/1";
@@ -50,6 +50,14 @@ export class ReceiptError extends Error {}
 
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const CHECK_KINDS = ["surface", "drift", "probe-valid", "probe-invalid", "output"];
+const CHECK_STATUSES = ["pass", "fail", "warn", "skip"];
+const isCheck = (c: unknown): boolean =>
+  isObject(c) &&
+  CHECK_KINDS.includes(c.kind as string) &&
+  CHECK_STATUSES.includes(c.status as string) &&
+  typeof c.detail === "string" &&
+  (c.tool === undefined || typeof c.tool === "string");
 
 function rawPublicKey(key: KeyObject): Buffer {
   const jwk = key.export({ format: "jwk" });
@@ -146,6 +154,16 @@ export interface ReceiptVerification {
 
 /** Checks one receipt on its own: hashes, signature, and (with trustedKeyIds) who signed it. */
 export function verifyReceipt(receipt: unknown, trustedKeyIds?: string[]): ReceiptVerification {
+  try {
+    return checkReceipt(receipt, trustedKeyIds);
+  } catch (err) {
+    // An untrusted receipt can be shaped to break hashing (for example nesting deep enough to overflow
+    // the stack); that makes it invalid, not a crash.
+    return { ok: false, problems: [`the receipt could not be checked: ${(err as Error).message}`] };
+  }
+}
+
+function checkReceipt(receipt: unknown, trustedKeyIds?: string[]): ReceiptVerification {
   const problems: string[] = [];
   if (!isObject(receipt) || receipt.format !== RECEIPT_FORMAT) {
     return { ok: false, problems: [`not a ${RECEIPT_FORMAT} receipt`] };
@@ -153,10 +171,17 @@ export function verifyReceipt(receipt: unknown, trustedKeyIds?: string[]): Recei
   const r = receipt as unknown as Receipt;
   if (!Number.isInteger(r.seq) || r.seq < 1) problems.push("seq is not a positive integer");
   if (!isObject(r.report) || !verifyReportHash(r.report)) problems.push("the report inside was changed after it was written (reportSha256 mismatch)");
-  if (isObject(r.report) && (!["green", "amber", "red"].includes(r.report.padlock as string) || !Array.isArray(r.report.checks) || typeof r.report.checkedAt !== "string")) {
-    problems.push("the report inside is not a padlock report (padlock, checks or checkedAt missing)");
+  if (
+    isObject(r.report) &&
+    (r.report.format !== REPORT_FORMAT ||
+      !["green", "amber", "red"].includes(r.report.padlock as string) ||
+      !Array.isArray(r.report.checks) ||
+      !r.report.checks.every(isCheck) ||
+      typeof r.report.checkedAt !== "string")
+  ) {
+    problems.push("the report inside is not a padlock report (format, padlock, checks or checkedAt missing or malformed)");
   }
-  if (!isObject(r.snapshot) || r.snapshot.format !== SNAPSHOT_FORMAT || !Array.isArray(r.snapshot.tools)) {
+  if (!isObject(r.snapshot) || r.snapshot.format !== SNAPSHOT_FORMAT || !Array.isArray(r.snapshot.tools) || !r.snapshot.tools.every((t) => isObject(t) && typeof t.name === "string")) {
     problems.push(`snapshot is missing or not ${SNAPSHOT_FORMAT}`);
   } else {
     const toolsSha = sha(canonicalJson(r.snapshot.tools));
@@ -241,13 +266,16 @@ export function parseReceipts(text: string): unknown[] {
   } catch {
     /* not one JSON value: read as JSON Lines */
   }
-  return trimmed.split(/\r?\n/).filter((l) => l.trim() !== "").map((line, i) => {
+  const out: unknown[] = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (line.trim() === "") return;
     try {
-      return JSON.parse(line);
+      out.push(JSON.parse(line));
     } catch {
       throw new ReceiptError(`line ${i + 1} is not valid JSON`);
     }
   });
+  return out;
 }
 
 /** Reads a receipt log; a missing file is an empty log. Refuses to return a broken chain. */
@@ -267,7 +295,8 @@ export interface ReplayDifference {
   after?: PadlockCheck["status"];
 }
 
-const outcomeKey = (c: PadlockCheck) => canonicalJson([c.kind, c.tool ?? null, c.input ?? null]);
+// Keeps a check with no input apart from one whose input is null (JSON drops undefined, keeps null).
+const outcomeKey = (c: PadlockCheck) => canonicalJson([c.kind, c.tool ?? null, c.input !== undefined, c.input ?? null]);
 
 /**
  * Compares the outcomes of a replay with the receipt's run: same check, same tool, same input, same status.

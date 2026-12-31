@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,6 +106,44 @@ describe("padlock receipts", () => {
     expect(verifyReceipt(r).problems.join()).toMatch(/not a padlock report/);
   });
 
+  it("rejects a signed receipt with a non-padlock format, a malformed check or a malformed snapshot tool", () => {
+    const key = testKey();
+    const signedWith = (edit: (report: Record<string, unknown>, snapshot: Record<string, unknown>) => void) => {
+      const report = clone(base.report) as unknown as Record<string, unknown>;
+      const snapshot = clone(base.snapshot) as unknown as Record<string, unknown>;
+      edit(report, snapshot);
+      report.reportSha256 = hashReport(report as unknown as PadlockReport);
+      return createReceipt({ report: report as unknown as PadlockReport, snapshot: snapshot as unknown as Snapshot, run: RUN, privateKey: key.privateKey });
+    };
+    expect(verifyReceipt(signedWith((r) => (r.format = "something-else/1"))).problems.join()).toMatch(/not a padlock report/);
+    expect(verifyReceipt(signedWith((r) => (r.checks as unknown[]).push(null))).problems.join()).toMatch(/not a padlock report/);
+    expect(verifyReceipt(signedWith((r) => (r.checks as unknown[]).push({ kind: "output", status: "maybe", detail: "x" }))).ok).toBe(false);
+    const badTool = signedWith((_r, s) => (s.tools as unknown[]).push(null));
+    expect(verifyReceipt(badTool).problems.join()).toMatch(/snapshot is missing or not/);
+    // A chain holding such a receipt is refused, so replay never reaches compareOutcomes or diffSnapshots with it.
+    expect(verifyChain([badTool]).ok).toBe(false);
+  });
+
+  it("reports a receipt nested deep enough to break hashing as invalid instead of crashing", () => {
+    const r = clone(createReceipt({ ...base, run: RUN, privateKey: testKey().privateKey })) as unknown as Record<string, unknown>;
+    let deep: unknown = 0;
+    for (let i = 0; i < 200_000; i++) deep = [deep];
+    (r.snapshot as Record<string, unknown>).tools = [{ name: "x", inputSchema: deep }];
+    const v = verifyReceipt(r);
+    expect(v.ok).toBe(false);
+    expect(v.problems.join()).toMatch(/could not be checked/);
+    expect(verifyChain([r]).ok).toBe(false);
+  });
+
+  it("covers a __proto__ key in the receipt hash, so it cannot be added or changed after signing", () => {
+    const r = createReceipt({ ...base, run: RUN, privateKey: testKey().privateKey });
+    const line = JSON.stringify(r);
+    // JSON.parse makes "__proto__" an ordinary own property; it must count towards receiptSha256.
+    const added = JSON.parse(`${line.slice(0, -1)},"__proto__":{"extra":"not signed"}}`);
+    expect(Object.keys(added)).toContain("__proto__");
+    expect(verifyReceipt(added).problems.join()).toMatch(/receiptSha256 mismatch/);
+  });
+
   it("only trusts the keys it is told to: a re-signed receipt verifies but names a different key", () => {
     const owner = testKey();
     const forger = testKey();
@@ -162,6 +200,7 @@ describe("padlock receipts", () => {
     expect(parseReceipts(chain.map((r) => JSON.stringify(r)).join("\n") + "\n")).toHaveLength(2);
     expect(parseReceipts(JSON.stringify(chain[0], null, 2))).toHaveLength(1);
     expect(() => parseReceipts("{}\nnot json")).toThrow(/line 2/);
+    expect(() => parseReceipts("\n{}\n\n{}\nnot json")).toThrow(/line 5/);
   });
 
   it("compares outcomes by check, tool, input and status, ignoring drift and wording", () => {
@@ -174,6 +213,13 @@ describe("padlock receipts", () => {
     flipped[i].status = "fail";
     expect(compareOutcomes(before, flipped)).toEqual([{ kind: "output", tool: "echo", input: undefined, before: "pass", after: "fail" }]);
     expect(compareOutcomes(before, [...clone(before), { kind: "drift", tool: "echo", status: "warn", detail: "x" }])).toEqual([]);
+  });
+
+  it("keeps a check with no input apart from the same check with a null input", () => {
+    const absent = { kind: "probe-valid" as const, tool: "echo", status: "pass" as const, detail: "x" };
+    const nulled = { ...absent, input: null };
+    expect(compareOutcomes([absent], [nulled])).toHaveLength(2);
+    expect(compareOutcomes([absent], [{ ...absent, input: undefined }])).toEqual([]);
   });
 });
 
@@ -194,8 +240,10 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     expect(readFileSync(priv, "utf8")).toMatch(/BEGIN PRIVATE KEY/);
     expect(readFileSync(path.join(dir, "keys", "padlock.pub.pem"), "utf8")).toMatch(/BEGIN PUBLIC KEY/);
     if (process.platform !== "win32") expect(statSync(priv).mode & 0o077).toBe(0);
+    const before = [readFileSync(priv, "utf8"), readFileSync(path.join(dir, "keys", "padlock.pub.pem"), "utf8")];
     expect(await run(["padlock", "keygen", "--out", "keys/padlock"], dir)).toBe(1);
     expect(io.err()).toMatch(/refusing to overwrite/);
+    expect([readFileSync(priv, "utf8"), readFileSync(path.join(dir, "keys", "padlock.pub.pem"), "utf8")]).toEqual(before);
   });
 
   it("appends chained receipts, verifies them against a trusted key, and catches an edit", async () => {
@@ -272,17 +320,27 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     expect(await run(["padlock", "keygen", "--out", "other"], dir)).toBe(0);
     expect(await inspectSigned()).toBe(0);
 
-    expect(await run(["padlock", "replay", "receipts.jsonl"], dir)).toBe(2);
+    // Exit 2 is kept for "a different outcome"; every error, usage errors included, is 1.
+    expect(await run(["padlock", "replay", "receipts.jsonl"], dir)).toBe(1);
     expect(io.err()).toMatch(/never runs a command or contacts a URL taken from the receipt/);
+    expect(await run(["padlock", "replay"], dir)).toBe(1);
+    expect(await run(["padlock", "replay", "receipts.jsonl", "--bogus", "--", process.execPath, FIXTURE], dir)).toBe(1);
+    expect(await run(["padlock", "replay", "receipts.jsonl", "--timeout", "0", "--", process.execPath, FIXTURE], dir)).toBe(1);
+    expect(await run(["padlock", "replay", "receipts.jsonl", "--trusted-key", "not a key", "--", process.execPath, FIXTURE], dir)).toBe(1);
     expect(await run(["padlock", "replay", "receipts.jsonl", "--seq", "9", "--", process.execPath, FIXTURE], dir)).toBe(1);
     expect(await run(["padlock", "replay", "receipts.jsonl", "--trusted-key", "other.pub.pem", "--", process.execPath, FIXTURE], dir)).toBe(1);
     expect(io.err()).toMatch(/not a trusted key/);
 
+    // Tamper with a field that leaves the replay itself able to run, so only the integrity check can stop it.
     const r = JSON.parse(readFileSync(path.join(dir, "receipts.jsonl"), "utf8"));
-    r.run.timeoutMs = 1;
+    r.issuedAt = "2000-01-01T00:00:00.000Z";
     writeFileSync(path.join(dir, "receipts.jsonl"), `${JSON.stringify(r)}\n`);
+    const errBefore = io.err().length;
     expect(await run(["padlock", "replay", "receipts.jsonl", "--", process.execPath, FIXTURE], dir)).toBe(1);
-    expect(io.err()).toMatch(/refusing to replay/);
+    const err = io.err().slice(errBefore);
+    expect(err).toMatch(/refusing to replay/);
+    expect(err).toMatch(/receiptSha256 mismatch/);
+    expect(io.out()).not.toMatch(/replay: (SAME|DIFFERENT)/);
   });
 
   it("will not replay a run that called write tools unless --allow-write is given again", async () => {
@@ -314,5 +372,68 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     expect(lines.at(-1)).toBe("");
     expect(lines.slice(0, -1).map((l) => JSON.parse(l).seq)).toEqual([1, 2, 3]);
     expect(await run(["padlock", "verify", "receipts.jsonl", "--trusted-key", "key.pub.pem"], dir)).toBe(0);
+  });
+
+  it("keeps two runs that finish together from dropping a receipt", async () => {
+    quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    const codes = await Promise.all([inspectSigned(), inspectSigned(), inspectSigned()]);
+    expect(codes).toEqual([0, 0, 0]);
+    const lines = readFileSync(path.join(dir, "receipts.jsonl"), "utf8").trim().split("\n");
+    expect(lines.map((l) => JSON.parse(l).seq)).toEqual([1, 2, 3]);
+    expect(await run(["padlock", "verify", "receipts.jsonl", "--trusted-key", "key.pub.pem"], dir)).toBe(0);
+    expect(existsSync(path.join(dir, "receipts.jsonl.lock"))).toBe(false);
+  });
+
+  it("refuses to write while another run holds the lock, and then moves neither the log nor the snapshot", async () => {
+    const io = quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    expect(await inspectSigned()).toBe(0);
+    const file = path.join(dir, "receipts.jsonl");
+    const logBefore = readFileSync(file, "utf8");
+    writeFileSync(`${file}.lock`, "");
+    const args = ["padlock", "inspect", "--probe", "--snapshot", "snap.json", "--sign", "key.pem", "--receipts", "receipts.jsonl", "--", process.execPath, FIXTURE];
+    expect(await run(args, dir)).toBe(1);
+    expect(io.err()).toMatch(/another padlock run is writing this log/);
+    expect(readFileSync(file, "utf8")).toBe(logBefore);
+    expect(existsSync(path.join(dir, "snap.json"))).toBe(false);
+    expect(existsSync(`${file}.lock`)).toBe(true);
+  }, 20_000);
+
+  it("refuses an append that would make the log invalid, such as a clock that went backwards", async () => {
+    const io = quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    expect(await inspectSigned()).toBe(0);
+    const file = path.join(dir, "receipts.jsonl");
+    // Re-sign the existing receipt as if it had been made in the future, so this machine's clock is behind it.
+    const first = JSON.parse(readFileSync(file, "utf8")) as Receipt;
+    const report = { ...first.report, checkedAt: "2999-01-01T00:00:00.000Z" };
+    report.reportSha256 = hashReport(report);
+    const future = createReceipt({ report, snapshot: first.snapshot, run: first.run, privateKey: loadPrivateKey(readFileSync(path.join(dir, "key.pem"), "utf8")) });
+    writeFileSync(file, `${JSON.stringify(future)}\n`);
+    expect(await inspectSigned()).toBe(1);
+    expect(io.err()).toMatch(/new receipt would not verify, so nothing was appended/);
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(await run(["padlock", "verify", "receipts.jsonl"], dir)).toBe(0);
+    expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves no half key pair behind when the public key cannot be written", async () => {
+    const io = quiet();
+    // A dangling symlink passes the "already exists" check but makes the exclusive write fail.
+    symlinkSync(path.join(dir, "nowhere", "x"), path.join(dir, "half.pub.pem"));
+    expect(await run(["padlock", "keygen", "--out", "half"], dir)).toBe(1);
+    expect(io.err()).toMatch(/could not write half\.pub\.pem/);
+    expect(existsSync(path.join(dir, "half.pem"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the receipt log's permissions when it rewrites it", async () => {
+    quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    expect(await inspectSigned()).toBe(0);
+    const file = path.join(dir, "receipts.jsonl");
+    chmodSync(file, 0o600);
+    expect(await inspectSigned()).toBe(0);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });

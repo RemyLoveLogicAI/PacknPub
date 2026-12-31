@@ -78,7 +78,7 @@ A green padlock means the tools matched their own declared schemas for the liste
 
 ### Signed receipts and replay
 
-A report's SHA-256 shows it was not changed. A signed receipt also shows **which key ran the check**, and chains each run to the one before it.
+A report's embedded SHA-256 only shows it was not changed when you compare it with a digest you got some other way, since anyone who edits the report can recompute it. A signed receipt shows **which key signed the check**, and chains each run to the one before it.
 
 ```bash
 # once: make an Ed25519 key pair (keep padlock-key.pem out of git; share padlock-key.pub.pem or the key id)
@@ -96,10 +96,11 @@ npx packnpub padlock replay padlock.receipts.jsonl -- node ./server.js
 
 Each receipt holds the full report, the `tools/list` snapshot it was made from, the run options, the hash of the receipt before it, and an Ed25519 signature. Signing uses Node's built-in crypto; there are no new dependencies.
 
-- `verify` without `--trusted-key` checks that nothing was changed and names the key that signed, but it can't say whose key that is. Pin the key to know who ran the check.
+- `verify` without `--trusted-key` checks that nothing was changed and names the key that signed, but it can't say whose key that is. `--trusted-key` pins the key; tying that key to a person or a machine is up to you (for example, publish the key id where people already trust you).
 - A chain shows no receipt was changed, removed from the middle or reordered. It can't show that the newest receipts were cut off the end, so compare the newest `seq` with what you expect.
 - `replay` never starts a command or contacts a URL taken from the receipt: you give the target again. A run that used `--allow-write` replays only with `--allow-write` given again.
-- Exit codes: `verify` 0 valid, 1 not; `replay` 0 same outcome, 2 different, 1 error.
+- Exit codes: `verify` 0 valid, 1 not; `replay` 0 same outcome, 2 different, 1 any error (usage, target, key, or a receipt that does not verify).
+- Signed runs take a short lock (`<log>.lock`) while they add their receipt, so runs that finish together keep every receipt. If a run is interrupted and leaves the lock behind, remove it once no run is active.
 
 ## First release checklist
 
