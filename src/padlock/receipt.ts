@@ -170,6 +170,7 @@ function checkReceipt(receipt: unknown, trustedKeyIds?: string[]): ReceiptVerifi
   }
   const r = receipt as unknown as Receipt;
   if (!Number.isInteger(r.seq) || r.seq < 1) problems.push("seq is not a positive integer");
+  if (typeof r.issuedAt !== "string") problems.push("issuedAt is not a string");
   if (!isObject(r.report) || !verifyReportHash(r.report)) problems.push("the report inside was changed after it was written (reportSha256 mismatch)");
   if (
     isObject(r.report) &&
@@ -246,8 +247,10 @@ export function verifyChain(receipts: unknown[], trustedKeyIds?: string[]): Chai
       if (r.seq !== expectedSeq) problems.push(`${label}: expected seq ${expectedSeq} (a receipt is missing, added or out of order)`);
       const expectedPrev = prev ? prev.receiptSha256 : null;
       if (r.prevReceiptSha256 !== expectedPrev) problems.push(`${label}: prevReceiptSha256 does not link to the receipt before it`);
-      if (prev && isObject(prev.report) && isObject(r.report) && String(r.report.checkedAt) < String(prev.report.checkedAt)) {
-        problems.push(`${label}: checkedAt is earlier than the receipt before it`);
+      // issuedAt is set while the log is locked, so it follows append order; checkedAt does not, because a run
+      // can finish its check, wait for the lock, and be appended after a run that finished later.
+      if (prev && typeof r.issuedAt === "string" && typeof prev.issuedAt === "string" && r.issuedAt < prev.issuedAt) {
+        problems.push(`${label}: issuedAt is earlier than the receipt before it`);
       }
     }
     prev = isObject(raw) ? r : undefined;

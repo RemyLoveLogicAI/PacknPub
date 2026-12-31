@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -149,7 +149,6 @@ function appendReceipt(receiptsFile: string, build: (previous: Receipt | undefin
   for (let attempt = 0; fd === undefined; attempt++) {
     try {
       fd = openSync(lockFile, "wx", 0o600);
-      writeFileSync(fd, token);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       if (attempt >= 100) {
@@ -160,6 +159,23 @@ function appendReceipt(receiptsFile: string, build: (previous: Receipt | undefin
       }
       sleep(50);
     }
+  }
+  try {
+    writeFileSync(fd, token);
+  } catch (err) {
+    // This run created the lock a moment ago and holds it open, so it is ours to remove even though it does
+    // not hold the whole token yet; leaving it would block every later append.
+    try {
+      closeSync(fd);
+    } catch {
+      // the descriptor is gone either way
+    }
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      // already gone
+    }
+    throw err;
   }
   try {
     const log = readReceiptLog(receiptsFile);
@@ -174,6 +190,43 @@ function appendReceipt(receiptsFile: string, build: (previous: Receipt | undefin
   } finally {
     releaseLock(fd, lockFile, token);
   }
+}
+
+/** The file a path names once symlinks are followed, as far as they can be for a file that does not exist yet. */
+function realTarget(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    try {
+      return path.join(realpathSync(path.dirname(file)), path.basename(file));
+    } catch {
+      return file;
+    }
+  }
+}
+
+/**
+ * --out and --snapshot are written after the receipt is appended, so either one naming the receipt log or the
+ * signing key would overwrite the signed history or the key. Refuse that before the run starts.
+ */
+function outputClash(cwd: string, values: { out?: string; snapshot?: string; receipts?: string; sign?: string }): string | undefined {
+  const kept = [
+    ["--receipts", values.receipts],
+    ["--sign", values.sign],
+  ] as const;
+  const written = [
+    ["--out", values.out],
+    ["--snapshot", values.snapshot],
+  ] as const;
+  for (const [wFlag, w] of written) {
+    if (!w) continue;
+    for (const [kFlag, k] of kept) {
+      if (k && realTarget(path.resolve(cwd, w)) === realTarget(path.resolve(cwd, k))) {
+        return `${wFlag} and ${kFlag} name the same file; ${wFlag} would overwrite it. Choose another ${wFlag} path.`;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** Never throws, so a failed release can neither hide the real error nor undo a receipt already written. */
@@ -450,6 +503,11 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
     return 2;
   }
   const receiptsFile = values.receipts ? path.resolve(cwd, values.receipts) : undefined;
+  const clash = outputClash(cwd, values);
+  if (clash) {
+    console.error(clash);
+    return 2;
+  }
   let privateKey;
   if (values.sign && receiptsFile) {
     try {

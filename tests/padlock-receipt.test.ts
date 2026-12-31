@@ -191,6 +191,32 @@ describe("padlock receipts", () => {
     expect(verifyChain([]).ok).toBe(false);
   });
 
+  it("orders a chain by when each receipt was appended, not when its check ran", () => {
+    const key = testKey();
+    // The second run finished its check first, then waited for the lock while the first run was appended.
+    const late = clone(base.report);
+    late.checkedAt = "2026-12-19T12:05:00.000Z";
+    late.reportSha256 = hashReport(late);
+    const early = clone(base.report);
+    early.checkedAt = "2026-12-19T12:01:00.000Z";
+    early.reportSha256 = hashReport(early);
+    const first = createReceipt({ report: late, snapshot: base.snapshot, run: RUN, privateKey: key.privateKey, now: () => new Date(Date.UTC(2026, 11, 19, 12, 6)) });
+    const second = createReceipt({ report: early, snapshot: base.snapshot, run: RUN, privateKey: key.privateKey, previous: first, now: () => new Date(Date.UTC(2026, 11, 19, 12, 7)) });
+    expect(verifyChain([first, second])).toMatchObject({ ok: true, count: 2 });
+
+    const backwards = createReceipt({ ...base, run: RUN, privateKey: key.privateKey, previous: first, now: () => new Date(Date.UTC(2026, 11, 19, 12, 0)) });
+    expect(verifyChain([first, backwards]).problems.join()).toMatch(/issuedAt is earlier than the receipt before it/);
+  });
+
+  it("reports malformed timestamps in a chain instead of throwing", () => {
+    const weird = [{ report: { checkedAt: "x" }, issuedAt: "x" }, { report: { checkedAt: { toString: null } }, issuedAt: { toString: null } }];
+    expect(() => verifyChain(weird)).not.toThrow();
+    expect(verifyChain(weird).ok).toBe(false);
+    const noDate = clone(chainOf(1)[0]) as unknown as Record<string, unknown>;
+    delete noDate.issuedAt;
+    expect(verifyReceipt(noDate).problems.join()).toMatch(/issuedAt is not a string/);
+  });
+
   it("cannot tell that the newest receipts were cut off the end (documented limit)", () => {
     const chain = chainOf(3);
     expect(verifyChain(chain.slice(0, 2)).ok).toBe(true);
@@ -412,15 +438,41 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     const file = path.join(dir, "receipts.jsonl");
     // Re-sign the existing receipt as if it had been made in the future, so this machine's clock is behind it.
     const first = JSON.parse(readFileSync(file, "utf8")) as Receipt;
-    const report = { ...first.report, checkedAt: "2999-01-01T00:00:00.000Z" };
-    report.reportSha256 = hashReport(report);
-    const future = createReceipt({ report, snapshot: first.snapshot, run: first.run, privateKey: loadPrivateKey(readFileSync(path.join(dir, "key.pem"), "utf8")) });
+    const future = createReceipt({
+      report: first.report,
+      snapshot: first.snapshot,
+      run: first.run,
+      privateKey: loadPrivateKey(readFileSync(path.join(dir, "key.pem"), "utf8")),
+      now: () => new Date("2999-01-01T00:00:00.000Z"),
+    });
     writeFileSync(file, `${JSON.stringify(future)}\n`);
     expect(await inspectSigned()).toBe(1);
     expect(io.err()).toMatch(/new receipt would not verify, so nothing was appended/);
     expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(1);
     expect(await run(["padlock", "verify", "receipts.jsonl"], dir)).toBe(0);
     expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it("refuses an --out or --snapshot that would overwrite the receipt log or the signing key", async () => {
+    const io = quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    expect(await inspectSigned()).toBe(0);
+    const file = path.join(dir, "receipts.jsonl");
+    const logBefore = readFileSync(file, "utf8");
+    const keyBefore = readFileSync(path.join(dir, "key.pem"), "utf8");
+    const signed = (...opts: string[]) =>
+      run(["padlock", "inspect", "--probe", "--sign", "key.pem", "--receipts", "receipts.jsonl", ...opts, "--", process.execPath, FIXTURE], dir);
+    expect(await signed("--out", "receipts.jsonl")).toBe(2);
+    expect(io.err()).toMatch(/--out and --receipts name the same file/);
+    expect(await signed("--out", "key.pem")).toBe(2);
+    expect(await signed("--snapshot", "receipts.jsonl")).toBe(2);
+    if (process.platform !== "win32") {
+      symlinkSync(file, path.join(dir, "alias.jsonl"));
+      expect(await signed("--out", "alias.jsonl")).toBe(2);
+    }
+    expect(readFileSync(file, "utf8")).toBe(logBefore);
+    expect(readFileSync(path.join(dir, "key.pem"), "utf8")).toBe(keyBefore);
+    expect(await signed("--out", "report.json")).toBe(0);
   });
 
   it.skipIf(process.platform === "win32")("names the receipt log, not the key, when the log cannot be read", async () => {
