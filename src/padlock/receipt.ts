@@ -186,7 +186,8 @@ function checkReceipt(receipt: unknown, trustedKeyIds?: string[]): ReceiptVerifi
   } else {
     const toolsSha = sha(canonicalJson(r.snapshot.tools));
     if (toolsSha !== r.snapshot.sha256) problems.push("the snapshot's tools do not match its sha256");
-    if (isObject(r.report) && isObject(r.report.snapshot) && r.report.snapshot.sha256 !== r.snapshot.sha256) {
+    // A report with no snapshot reference cannot show it was made from this snapshot, so that fails too.
+    if (isObject(r.report) && (!isObject(r.report.snapshot) || r.report.snapshot.sha256 !== r.snapshot.sha256)) {
       problems.push("the snapshot is not the one the report was made from");
     }
   }

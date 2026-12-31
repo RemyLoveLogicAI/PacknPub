@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `packnpub padlock` signed receipts (preview): `keygen` makes an Ed25519 key pair; `inspect --sign <key> --receipts <log>` appends a signed, hash-chained receipt (report, snapshot, run options) to a JSON Lines log; `verify` checks a receipt log's signatures and chain and, with `--trusted-key`, who signed; `replay` re-runs a receipt against a target you give again and reports surface and outcome changes (exit 0 same, 2 different, 1 any error). Signed runs lock the log while appending, keep its permissions, and refuse an append that would not verify. Report and receipt hashes now cover a `__proto__` key, so an older report or snapshot that held one will fail to verify or show drift. No new runtime dependencies.
+- `packnpub padlock` signed receipts (preview): `keygen` makes an Ed25519 key pair; `inspect --sign <key> --receipts <log>` appends a signed, hash-chained receipt (report, snapshot, run options) to a JSON Lines log; `verify` checks a receipt log's signatures and chain and, with `--trusted-key`, who signed; `replay` re-runs a receipt against a target you give again and reports surface and outcome changes (exit 0 same, 2 different, 1 any error; `verify` exits 1 on any error too). Signed runs lock the log while appending, keep its permissions, and refuse an append that would not verify. Report and receipt hashes now cover a `__proto__` key, so an older report or snapshot that held one will fail to verify or show drift. No new runtime dependencies.
 
 ## 2.0.1
 

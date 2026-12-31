@@ -201,8 +201,13 @@ function keygen(values: { out?: string }, cwd: string): number {
     }
   }
   const { privatePem, publicPem, keyId } = generateSigningKey();
-  mkdirSync(path.dirname(prefix), { recursive: true });
-  writeFileSync(privateFile, privatePem, { mode: 0o600, flag: "wx" });
+  try {
+    mkdirSync(path.dirname(prefix), { recursive: true });
+    writeFileSync(privateFile, privatePem, { mode: 0o600, flag: "wx" });
+  } catch (err) {
+    console.error(`could not write ${path.relative(cwd, privateFile) || privateFile}: ${(err as Error).message}`);
+    return 1;
+  }
   try {
     writeFileSync(publicFile, publicPem, { flag: "wx" });
   } catch (err) {
@@ -386,7 +391,8 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
   } catch (err) {
     console.error((err as Error).message);
     // replay keeps 2 for "a different outcome", so its usage errors are 1
-    return own[0] === "replay" ? 1 : 2;
+    // verify and replay document their own exit codes, in which every error is 1
+    return own[0] === "replay" || own[0] === "verify" ? 1 : 2;
   }
 
   const sub = positionals[0] ?? "";
@@ -401,14 +407,14 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
     const file = positionals[1];
     if (!file) {
       console.error("usage: packnpub padlock verify <report.json|receipts.jsonl> [--trusted-key <pub.pem|id>]");
-      return 2;
+      return 1;
     }
     let trusted: string[];
     try {
       trusted = readTrustedKeys(values["trusted-key"], cwd);
     } catch (err) {
       console.error(`--trusted-key: ${(err as Error).message}`);
-      return 2;
+      return 1;
     }
     return verifyFile(file, trusted, cwd);
   }
@@ -448,9 +454,15 @@ export async function padlockCommand(argv: string[], cwd: string, clientVersion:
   if (values.sign && receiptsFile) {
     try {
       privateKey = loadPrivateKey(readFileSync(path.resolve(cwd, values.sign), "utf8"));
-      readReceiptLog(receiptsFile); // refuse a broken log before spending a run on it
     } catch (err) {
       const msg = err instanceof ReceiptError ? err.message : `could not read ${values.sign}: ${(err as Error).message}`;
+      console.error(`padlock: ${msg}`);
+      return 1;
+    }
+    try {
+      readReceiptLog(receiptsFile); // refuse a broken log before spending a run on it
+    } catch (err) {
+      const msg = err instanceof ReceiptError ? err.message : `could not read ${values.receipts}: ${(err as Error).message}`;
       console.error(`padlock: ${msg}`);
       return 1;
     }

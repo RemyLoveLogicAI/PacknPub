@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +120,7 @@ describe("padlock receipts", () => {
     expect(verifyReceipt(signedWith((r) => (r.checks as unknown[]).push({ kind: "output", status: "maybe", detail: "x" }))).ok).toBe(false);
     const badTool = signedWith((_r, s) => (s.tools as unknown[]).push(null));
     expect(verifyReceipt(badTool).problems.join()).toMatch(/snapshot is missing or not/);
+    expect(verifyReceipt(signedWith((r) => delete r.snapshot)).problems.join()).toMatch(/not the one the report was made from/);
     // A chain holding such a receipt is refused, so replay never reaches compareOutcomes or diffSnapshots with it.
     expect(verifyChain([badTool]).ok).toBe(false);
   });
@@ -262,6 +263,10 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
 
     expect(await run(["padlock", "keygen", "--out", "other"], dir)).toBe(0);
     expect(await run(["padlock", "verify", "receipts.jsonl", "--trusted-key", "other.pub.pem"], dir)).toBe(1);
+    // verify documents 0 valid, 1 not: a bad key, a missing file argument or an unknown option is 1 too.
+    expect(await run(["padlock", "verify", "receipts.jsonl", "--trusted-key", "not a key"], dir)).toBe(1);
+    expect(await run(["padlock", "verify"], dir)).toBe(1);
+    expect(await run(["padlock", "verify", "receipts.jsonl", "--bogus"], dir)).toBe(1);
 
     const edited = JSON.parse(lines[0]);
     edited.report.padlock = "red";
@@ -416,6 +421,23 @@ describe("packnpub padlock keygen, signed inspect, verify and replay", () => {
     expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(1);
     expect(await run(["padlock", "verify", "receipts.jsonl"], dir)).toBe(0);
     expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("names the receipt log, not the key, when the log cannot be read", async () => {
+    const io = quiet();
+    expect(await run(["padlock", "keygen", "--out", "key"], dir)).toBe(0);
+    mkdirSync(path.join(dir, "receipts.jsonl"));
+    expect(await inspectSigned()).toBe(1);
+    expect(io.err()).toMatch(/could not read receipts\.jsonl/);
+    expect(io.err()).not.toMatch(/could not read key\.pem/);
+  });
+
+  it.skipIf(process.platform === "win32")("returns 1 instead of crashing when the private key cannot be written", async () => {
+    const io = quiet();
+    symlinkSync(path.join(dir, "nowhere", "x"), path.join(dir, "dangling.pem"));
+    expect(await run(["padlock", "keygen", "--out", "dangling"], dir)).toBe(1);
+    expect(io.err()).toMatch(/could not write dangling\.pem/);
+    expect(existsSync(path.join(dir, "dangling.pub.pem"))).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")("leaves no half key pair behind when the public key cannot be written", async () => {
